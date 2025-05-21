@@ -158,23 +158,20 @@ def extract_leads(conversations):
 
                 if lead_data["email"] != "000" or lead_data["phone"] != "000":
                     existing_lead = None
+                    query = supabase.table('collected_leads').select('*').eq('chatbot_id', chatbot_id)
+                    
                     if lead_data["email"] != "000":
-                        existing_lead = supabase.table(
-                            'collected_leads').select('*').eq(
-                                'email', lead_data["email"]).execute()
+                        query = query.eq('email', lead_data["email"])
+                    if lead_data["phone"] != "000":
+                        query = query.or_('phone.eq.' + lead_data["phone"])
+                    
+                    existing_lead = query.execute()
 
                     if not existing_lead or not existing_lead.data:
-                        if lead_data["phone"] != "000":
-                            existing_lead = supabase.table(
-                                'collected_leads').select('*').eq(
-                                    'phone', lead_data["phone"]).execute()
-
-                    if not existing_lead or not existing_lead.data:
-                        supabase.table('collected_leads').insert(
-                            lead_data).execute()
-                        print(
-                            f"Inserted lead for chatbot: {chatbot_id}, name: {lead_data['name']}, email: {lead_data['email']}, phone: {lead_data['phone']}"
-                        )
+                        supabase.table('collected_leads').insert(lead_data).execute()
+                        print(f"Inserted lead for chatbot: {chatbot_id}, name: {lead_data['name']}, email: {lead_data['email']}, phone: {lead_data['phone']}")
+                    else:
+                        print(f"Lead already exists for chatbot: {chatbot_id}")
         except Exception as e:
             print(f"Error inserting leads for chatbot {chatbot_id}: {e}")
 
