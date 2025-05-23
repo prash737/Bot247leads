@@ -27,7 +27,7 @@ def fetch_all_conversations(chatbot_id):
     all_conversations = []
     for offset in range(0, total_count, 1000):
         batch_query = supabase.table('testing_zaps2') \
-            .select('messages, date_of_convo, created_at, id, chatbot_id') \
+            .select('messages, date_of_convo, created_at, id, chatbot_id, session_id') \
             .eq('chatbot_id', chatbot_id) \
             .range(offset, offset + 999)
         batch_response = batch_query.execute()
@@ -149,11 +149,15 @@ def extract_leads(conversations):
 
         try:
             for lead in chatbot_leads:
+                # Get session_id from the conversation
+                session_id = convo.get("session_id")
+                
                 lead_data = {
                     "chatbot_id": chatbot_id,
                     "name": lead["found_data"]["name"] or "000",
                     "email": lead["found_data"]["email"] or "000",
-                    "phone": lead["found_data"]["phone"] or "000"
+                    "phone": lead["found_data"]["phone"] or "000",
+                    "session_id": session_id  # This will be NULL if session_id is None
                 }
 
                 if lead_data["email"] != "000" or lead_data["phone"] != "000":
