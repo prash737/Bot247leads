@@ -182,16 +182,57 @@ def extract_leads(conversations):
 
 
 def process_chatbot_data():
-    all_ids = get_distinct_chatbot_ids()
-    print(all_ids)
-    for id in all_ids:
-        conversations = fetch_all_conversations(id)
-        leads = extract_leads(conversations)
-        print(f"Chatbot ID: {id}, Total Leads: {leads['total_leads']}")
+    job_statuses = []
+    try:
+        all_ids = get_distinct_chatbot_ids()
+        print(all_ids)
+        
+        for id in all_ids:
+            try:
+                conversations = fetch_all_conversations(id)
+                leads = extract_leads(conversations)
+                print(f"Chatbot ID: {id}, Total Leads: {leads['total_leads']}")
+                
+                job_statuses.append({
+                    "job_name": f"process_chatbot_{id}",
+                    "status": "success",
+                    "details": {
+                        "chatbot_id": id,
+                        "total_leads": leads['total_leads'],
+                        "timestamp": datetime.now().isoformat()
+                    }
+                })
+            except Exception as e:
+                job_statuses.append({
+                    "job_name": f"process_chatbot_{id}",
+                    "status": "error",
+                    "error": str(e),
+                    "details": {
+                        "chatbot_id": id,
+                        "timestamp": datetime.now().isoformat()
+                    }
+                })
+        
+        # Update job_status in insights_schedule table
+        supabase.table('insights_schedule').upsert({
+            'job_status': job_statuses,
+            'created_at': datetime.now().isoformat()
+        }).execute()
+        
+    except Exception as e:
+        error_status = {
+            "job_name": "process_chatbot_main",
+            "status": "error",
+            "error": str(e),
+            "timestamp": datetime.now().isoformat()
+        }
+        supabase.table('insights_schedule').upsert({
+            'job_status': [error_status],
+            'created_at': datetime.now().isoformat()
+        }).execute()
 
 
 if __name__ == "__main__":
-    process_chatbot_data()
     try:
         process_chatbot_data()
     except Exception as e:
