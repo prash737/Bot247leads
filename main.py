@@ -149,8 +149,15 @@ def extract_leads(conversations):
 
         try:
             for lead in chatbot_leads:
-                # Get session_id from the conversation
-                session_id = convo.get("session_id")
+                # Get session_id from the conversation that this lead belongs to
+                lead_conversation_id = lead.get("conversation_id")
+                session_id = None
+                
+                # Find the conversation this lead belongs to
+                for c in chatbot_convos:
+                    if c.get("id") == lead_conversation_id:
+                        session_id = c.get("session_id")
+                        break
                 
                 lead_data = {
                     "chatbot_id": chatbot_id,
