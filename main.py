@@ -12,10 +12,12 @@ import calendar
 
 # Initialize Supabase client
 import os
+from config import Config
 
-SUPABASE_URL = os.getenv("SUPABASE_URL")
-SUPABASE_KEY = os.getenv("SUPABASE_KEY")
-supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
+# Validate configuration
+Config.validate()
+
+supabase: Client = create_client(Config.SUPABASE_URL, Config.SUPABASE_KEY)
 
 
 def fetch_all_conversations(chatbot_id):

@@ -8,12 +8,25 @@ import logging
 from main import process_chatbot_data, get_distinct_chatbot_ids, fetch_all_conversations, extract_leads
 from typing import Optional
 import uvicorn
+from config import Config
 
-# Configure logging
-logging.basicConfig(level=logging.INFO)
+# Configure logging based on environment
+log_level = logging.DEBUG if Config.ENVIRONMENT == "development" else logging.INFO
+logging.basicConfig(
+    level=log_level,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+)
 logger = logging.getLogger(__name__)
 
-app = FastAPI(title="Lead Collection Backend API", version="1.0.0")
+# Validate configuration
+Config.validate()
+
+app = FastAPI(
+    title="Lead Collection Backend API", 
+    version="1.0.0",
+    docs_url="/docs" if Config.ENVIRONMENT == "development" else None,
+    redoc_url="/redoc" if Config.ENVIRONMENT == "development" else None
+)
 
 # Add CORS middleware
 app.add_middleware(
@@ -25,13 +38,7 @@ app.add_middleware(
 )
 
 # Initialize Supabase client
-SUPABASE_URL = os.getenv("SUPABASE_URL")
-SUPABASE_KEY = os.getenv("SUPABASE_KEY")
-
-if not SUPABASE_URL or not SUPABASE_KEY:
-    raise ValueError("SUPABASE_URL and SUPABASE_KEY environment variables must be set")
-
-supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
+supabase: Client = create_client(Config.SUPABASE_URL, Config.SUPABASE_KEY)
 
 @app.get("/")
 async def health_check():
@@ -39,8 +46,42 @@ async def health_check():
     return {
         "status": "success",
         "message": "Lead Collection Backend API is running",
+        "environment": Config.ENVIRONMENT,
         "timestamp": datetime.now().isoformat()
     }
+
+@app.get("/health")
+async def detailed_health():
+    """Detailed health check with dependencies"""
+    try:
+        # Test Supabase connection
+        supabase.table('collected_leads').select('id').limit(1).execute()
+        
+        return {
+            "status": "healthy",
+            "services": {
+                "api": "healthy",
+                "supabase": "healthy"
+            },
+            "environment": Config.ENVIRONMENT,
+            "timestamp": datetime.now().isoformat()
+        }
+    except Exception as e:
+        logger.error(f"Health check failed: {e}")
+        raise HTTPException(status_code=503, detail={
+            "status": "unhealthy",
+            "services": {
+                "api": "healthy",
+                "supabase": "unhealthy"
+            },
+            "error": str(e),
+            "timestamp": datetime.now().isoformat()
+        })
+
+@app.get("/ready")
+async def readiness_check():
+    """Readiness check for load balancers"""
+    return {"status": "ready", "timestamp": datetime.now().isoformat()}
 
 @app.get("/api/chatbots")
 async def get_chatbots():
@@ -186,5 +227,9 @@ async def get_job_status():
         })
 
 if __name__ == '__main__':
-    port = int(os.environ.get('PORT', 5000))
-    uvicorn.run(app, host='0.0.0.0', port=port)
+    uvicorn.run(
+        app, 
+        host=Config.HOST, 
+        port=Config.PORT,
+        reload=Config.ENVIRONMENT == "development"
+    )
