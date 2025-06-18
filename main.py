@@ -43,7 +43,7 @@ def get_distinct_chatbot_ids():
         offset = 0
         while True:
             # Fetch from credentials table instead of testing_zaps2
-            response = supabase.table('testing_zaps2').select(
+            response = supabase.table('credentials').select(
                 'chatbot_id').range(offset, offset + 999).execute()
             if not response.data:
                 break
@@ -57,12 +57,21 @@ def get_distinct_chatbot_ids():
 
             offset += 1000
 
-        print(f"Found chatbot IDs from credentials table: {list(all_ids)}")
-        return list(all_ids)
+        sorted_ids = sorted(list(all_ids))
+        print(f"Found {len(sorted_ids)} chatbot IDs from credentials table: {sorted_ids}")
+        return sorted_ids
     except Exception as e:
-        print(
-            f"Error fetching distinct chatbot IDs from credentials table: {e}")
-        return []
+        print(f"Error fetching distinct chatbot IDs from credentials table: {e}")
+        # Fallback: try to get from testing_zaps2 if credentials table fails
+        try:
+            print("Attempting fallback to testing_zaps2 table...")
+            fallback_response = supabase.table('testing_zaps2').select('chatbot_id').limit(1000).execute()
+            fallback_ids = list(set(item['chatbot_id'] for item in fallback_response.data if item.get('chatbot_id')))
+            print(f"Fallback found {len(fallback_ids)} chatbot IDs: {fallback_ids}")
+            return fallback_ids
+        except Exception as fallback_error:
+            print(f"Fallback also failed: {fallback_error}")
+            return []
 
 
 def extract_leads(conversations):
@@ -174,24 +183,29 @@ def extract_leads(conversations):
                 }
 
                 if lead_data["email"] != "000" or lead_data["phone"] != "000":
-                    existing_lead = None
+                    # Check for existing leads more comprehensively
+                    is_duplicate = False
+                    
+                    # Check by email first
                     if lead_data["email"] != "000":
-                        existing_lead = supabase.table(
-                            'collected_leads').select('*').eq(
-                                'email', lead_data["email"]).execute()
-
-                    if not existing_lead or not existing_lead.data:
-                        if lead_data["phone"] != "000":
-                            existing_lead = supabase.table(
-                                'collected_leads').select('*').eq(
-                                    'phone', lead_data["phone"]).execute()
-
-                    if not existing_lead or not existing_lead.data:
-                        supabase.table('collected_leads').insert(
-                            lead_data).execute()
-                        print(
-                            f"Inserted lead for chatbot: {chatbot_id}, name: {lead_data['name']}, email: {lead_data['email']}, phone: {lead_data['phone']}"
-                        )
+                        existing_email = supabase.table('collected_leads').select('chatbot_id, email').eq('email', lead_data["email"]).execute()
+                        if existing_email.data:
+                            is_duplicate = True
+                            print(f"⚠ Duplicate email found: {lead_data['email']} (already exists for chatbot: {existing_email.data[0].get('chatbot_id')})")
+                    
+                    # Check by phone if not duplicate by email
+                    if not is_duplicate and lead_data["phone"] != "000":
+                        existing_phone = supabase.table('collected_leads').select('chatbot_id, phone').eq('phone', lead_data["phone"]).execute()
+                        if existing_phone.data:
+                            is_duplicate = True
+                            print(f"⚠ Duplicate phone found: {lead_data['phone']} (already exists for chatbot: {existing_phone.data[0].get('chatbot_id')})")
+                    
+                    # Insert only if not duplicate
+                    if not is_duplicate:
+                        supabase.table('collected_leads').insert(lead_data).execute()
+                        print(f"✓ Inserted lead for chatbot: {chatbot_id}, name: {lead_data['name']}, email: {lead_data['email']}, phone: {lead_data['phone']}")
+                    else:
+                        print(f"⚠ Skipped duplicate lead for chatbot: {chatbot_id}")
         except Exception as e:
             print(f"Error inserting leads for chatbot {chatbot_id}: {e}")
 
@@ -208,18 +222,26 @@ def process_chatbot_data():
         all_conversations = []
         total_leads = 0
 
-        for chatbot_id in all_ids:
+        successfully_processed = []
+        failed_chatbots = []
+        
+        for i, chatbot_id in enumerate(all_ids, 1):
             try:
-                print(f"Fetching conversations for chatbot: {chatbot_id}")
+                print(f"[{i}/{len(all_ids)}] Fetching conversations for chatbot: {chatbot_id}")
                 conversations = fetch_all_conversations(chatbot_id)
-                all_conversations.extend(conversations)
-                print(
-                    f"Fetched {len(conversations)} conversations for chatbot {chatbot_id}"
-                )
+                if conversations:
+                    all_conversations.extend(conversations)
+                    successfully_processed.append(chatbot_id)
+                    print(f"✓ Fetched {len(conversations)} conversations for chatbot {chatbot_id}")
+                else:
+                    print(f"⚠ No conversations found for chatbot {chatbot_id}")
             except Exception as e:
-                print(
-                    f"Error fetching conversations for chatbot {chatbot_id}: {e}"
-                )
+                failed_chatbots.append(chatbot_id)
+                print(f"✗ Error fetching conversations for chatbot {chatbot_id}: {e}")
+        
+        print(f"\nSummary:")
+        print(f"Successfully processed: {len(successfully_processed)} chatbots: {successfully_processed}")
+        print(f"Failed: {len(failed_chatbots)} chatbots: {failed_chatbots}")
 
         print(f"Total conversations collected: {len(all_conversations)}")
 
@@ -237,6 +259,10 @@ def process_chatbot_data():
             "status": "success",
             "job_name": "collect_leads",
             "total_chatbots": len(all_ids),
+            "processed_chatbots": len(successfully_processed),
+            "failed_chatbots": len(failed_chatbots),
+            "chatbot_ids_processed": successfully_processed,
+            "chatbot_ids_failed": failed_chatbots,
             "total_conversations": len(all_conversations),
             "total_leads": total_leads,
             "timestamp": datetime.now().isoformat()
