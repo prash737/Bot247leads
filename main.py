@@ -20,21 +20,46 @@ Config.validate()
 supabase: Client = create_client(Config.SUPABASE_URL, Config.SUPABASE_KEY)
 
 
-def fetch_all_conversations(chatbot_id):
-    count_query = supabase.table('testing_zaps2').select(
-        '*', count='exact').eq('chatbot_id', chatbot_id)
-    count_response = count_query.execute()
-    total_count = count_response.count
-
-    all_conversations = []
-    for offset in range(0, total_count, 1000):
-        batch_query = supabase.table('testing_zaps2') \
-            .select('messages, date_of_convo, created_at, id, chatbot_id, session_id') \
-            .eq('chatbot_id', chatbot_id) \
-            .range(offset, offset + 999)
-        batch_response = batch_query.execute()
-        all_conversations.extend(batch_response.data)
-    return all_conversations
+def fetch_all_conversations(chatbot_id, batch_size=500):
+    """Fetch conversations with optimized batch size for memory management"""
+    try:
+        count_query = supabase.table('testing_zaps2').select(
+            '*', count='exact').eq('chatbot_id', chatbot_id)
+        count_response = count_query.execute()
+        total_count = count_response.count
+        
+        print(f"  Total conversations for {chatbot_id}: {total_count}")
+        
+        all_conversations = []
+        batch_count = 0
+        
+        for offset in range(0, total_count, batch_size):
+            batch_count += 1
+            try:
+                batch_query = supabase.table('testing_zaps2') \
+                    .select('messages, date_of_convo, created_at, id, chatbot_id, session_id') \
+                    .eq('chatbot_id', chatbot_id) \
+                    .range(offset, offset + batch_size - 1) \
+                    .order('created_at', desc=True)
+                    
+                batch_response = batch_query.execute()
+                all_conversations.extend(batch_response.data)
+                
+                print(f"    Batch {batch_count}: Fetched {len(batch_response.data)} conversations (offset: {offset})")
+                
+                # Add small delay to prevent overwhelming the database
+                time.sleep(0.1)
+                
+            except Exception as batch_error:
+                print(f"    Error in batch {batch_count} (offset {offset}): {batch_error}")
+                continue
+                
+        print(f"  Successfully fetched {len(all_conversations)} conversations for {chatbot_id}")
+        return all_conversations
+        
+    except Exception as e:
+        print(f"Error fetching conversations for chatbot {chatbot_id}: {e}")
+        return []
 
 
 def get_distinct_chatbot_ids():
@@ -42,8 +67,8 @@ def get_distinct_chatbot_ids():
         all_ids = set()
         offset = 0
         while True:
-            # Fetch from credentials table instead of testing_zaps2
-            response = supabase.table('credentials').select(
+            # Fetch chatbot IDs directly from testing_zaps2 table
+            response = supabase.table('testing_zaps2').select(
                 'chatbot_id').range(offset, offset + 999).execute()
             if not response.data:
                 break
@@ -58,20 +83,11 @@ def get_distinct_chatbot_ids():
             offset += 1000
 
         sorted_ids = sorted(list(all_ids))
-        print(f"Found {len(sorted_ids)} chatbot IDs from credentials table: {sorted_ids}")
+        print(f"Found {len(sorted_ids)} chatbot IDs from testing_zaps2 table: {sorted_ids}")
         return sorted_ids
     except Exception as e:
-        print(f"Error fetching distinct chatbot IDs from credentials table: {e}")
-        # Fallback: try to get from testing_zaps2 if credentials table fails
-        try:
-            print("Attempting fallback to testing_zaps2 table...")
-            fallback_response = supabase.table('testing_zaps2').select('chatbot_id').limit(1000).execute()
-            fallback_ids = list(set(item['chatbot_id'] for item in fallback_response.data if item.get('chatbot_id')))
-            print(f"Fallback found {len(fallback_ids)} chatbot IDs: {fallback_ids}")
-            return fallback_ids
-        except Exception as fallback_error:
-            print(f"Fallback also failed: {fallback_error}")
-            return []
+        print(f"Error fetching distinct chatbot IDs from testing_zaps2 table: {e}")
+        return []
 
 
 def extract_leads(conversations):
@@ -218,40 +234,44 @@ def process_chatbot_data():
         all_ids = get_distinct_chatbot_ids()
         print(f"Found {len(all_ids)} distinct chatbot IDs: {all_ids}")
 
-        # Collect all conversations from all chatbots
-        all_conversations = []
         total_leads = 0
-
         successfully_processed = []
         failed_chatbots = []
+        total_conversations_processed = 0
         
+        # Process chatbots one by one to manage memory better
         for i, chatbot_id in enumerate(all_ids, 1):
             try:
-                print(f"[{i}/{len(all_ids)}] Fetching conversations for chatbot: {chatbot_id}")
+                print(f"\n[{i}/{len(all_ids)}] Processing chatbot: {chatbot_id}")
                 conversations = fetch_all_conversations(chatbot_id)
+                
                 if conversations:
-                    all_conversations.extend(conversations)
+                    total_conversations_processed += len(conversations)
+                    print(f"  Processing {len(conversations)} conversations for lead extraction...")
+                    
+                    # Extract leads for this chatbot only
+                    leads = extract_leads(conversations)
+                    chatbot_leads = leads['total_leads']
+                    total_leads += chatbot_leads
+                    
                     successfully_processed.append(chatbot_id)
-                    print(f"✓ Fetched {len(conversations)} conversations for chatbot {chatbot_id}")
+                    print(f"✓ Processed chatbot {chatbot_id}: {len(conversations)} conversations, {chatbot_leads} leads extracted")
+                    
+                    # Clear conversations from memory after processing
+                    del conversations
+                    
                 else:
                     print(f"⚠ No conversations found for chatbot {chatbot_id}")
+                    
             except Exception as e:
                 failed_chatbots.append(chatbot_id)
-                print(f"✗ Error fetching conversations for chatbot {chatbot_id}: {e}")
+                print(f"✗ Error processing chatbot {chatbot_id}: {e}")
         
-        print(f"\nSummary:")
+        print(f"\n=== FINAL SUMMARY ===")
         print(f"Successfully processed: {len(successfully_processed)} chatbots: {successfully_processed}")
         print(f"Failed: {len(failed_chatbots)} chatbots: {failed_chatbots}")
-
-        print(f"Total conversations collected: {len(all_conversations)}")
-
-        # Process all conversations at once
-        if all_conversations:
-            leads = extract_leads(all_conversations)
-            total_leads = leads['total_leads']
-            print(f"Total leads extracted: {total_leads}")
-        else:
-            print("No conversations found to process")
+        print(f"Total conversations processed: {total_conversations_processed}")
+        print(f"Total leads extracted: {total_leads}")
 
         # Update job_status in insights_schedule table
         status = {
