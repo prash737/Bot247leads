@@ -66,7 +66,10 @@ def get_distinct_chatbot_ids():
     try:
         all_ids = set()
         offset = 0
+        batch_count = 0
+        
         while True:
+            batch_count += 1
             # Fetch chatbot IDs directly from testing_zaps2 table
             response = supabase.table('testing_zaps2').select(
                 'chatbot_id').range(offset, offset + 999).execute()
@@ -76,6 +79,12 @@ def get_distinct_chatbot_ids():
             batch_ids = set(item['chatbot_id'] for item in response.data
                             if item.get('chatbot_id'))
             all_ids.update(batch_ids)
+            
+            print(f"Batch {batch_count}: Found {len(batch_ids)} unique chatbot IDs in this batch")
+            
+            # Check specifically for kalyani
+            if 'kalyani' in batch_ids:
+                print(f"🎯 Found 'kalyani' chatbot in batch {batch_count}!")
 
             if len(response.data) < 1000:
                 break
@@ -83,7 +92,13 @@ def get_distinct_chatbot_ids():
             offset += 1000
 
         sorted_ids = sorted(list(all_ids))
-        print(f"Found {len(sorted_ids)} chatbot IDs from testing_zaps2 table: {sorted_ids}")
+        print(f"\n=== ALL CHATBOT IDs FOUND ===")
+        print(f"Total: {len(sorted_ids)} chatbot IDs")
+        for i, cid in enumerate(sorted_ids, 1):
+            marker = "🎯" if cid == "kalyani" else "  "
+            print(f"{marker} {i:2d}. {cid}")
+        print("=" * 30)
+        
         return sorted_ids
     except Exception as e:
         print(f"Error fetching distinct chatbot IDs from testing_zaps2 table: {e}")
@@ -236,8 +251,10 @@ def extract_leads(conversations):
                         insert_result = supabase.table('collected_leads').insert(lead_data).execute()
                         print(f"✓ Inserted lead for chatbot: {chatbot_id}, name: '{lead_data['name']}', email: '{lead_data['email']}', phone: '{lead_data['phone']}', session_id: {lead_data['session_id']}")
                         
-                        # Extra logging for SIBM chatbot
-                        if 'sibm' in chatbot_id.lower():
+                        # Extra logging for specific chatbots
+                        if chatbot_id == 'kalyani':
+                            print(f"  🎯 KALYANI lead details - ID: {insert_result.data[0].get('id') if insert_result.data else 'unknown'}")
+                        elif 'sibm' in chatbot_id.lower():
                             print(f"  🔍 SIBM lead details - ID: {insert_result.data[0].get('id') if insert_result.data else 'unknown'}")
                     else:
                         print(f"⚠ Skipped duplicate lead for chatbot: {chatbot_id}")
@@ -270,8 +287,28 @@ def process_chatbot_data():
                     total_conversations_processed += len(conversations)
                     print(f"  Processing {len(conversations)} conversations for lead extraction...")
                     
+                    # Add specific debugging for kalyani chatbot
+                    if chatbot_id == 'kalyani':
+                        print(f"  🎯 KALYANI chatbot detected - enabling detailed logging")
+                        # Show sample conversations for debugging
+                        print(f"  📝 Found {len(conversations)} conversations for kalyani")
+                        
+                        # Show first few conversations with messages
+                        for idx, convo in enumerate(conversations[:3]):
+                            print(f"    Conversation {idx+1} (ID: {convo.get('id')}):")
+                            print(f"      Session ID: {convo.get('session_id')}")
+                            print(f"      Date: {convo.get('date_of_convo')}")
+                            if 'messages' in convo and convo['messages']:
+                                print(f"      Messages count: {len(convo['messages'])}")
+                                for msg_idx, msg in enumerate(convo['messages'][:5]):  # Show first 5 messages
+                                    role = msg.get('role', 'unknown')
+                                    content = msg.get('content', '')[:150]
+                                    print(f"        {msg_idx+1}. {role}: {content}...")
+                            else:
+                                print(f"      No messages found in this conversation")
+                    
                     # Add specific debugging for SIBM or problematic chatbots
-                    if 'sibm' in chatbot_id.lower():
+                    elif 'sibm' in chatbot_id.lower():
                         print(f"  🔍 SIBM chatbot detected - enabling detailed logging")
                         # Show sample conversation for debugging
                         if conversations:
