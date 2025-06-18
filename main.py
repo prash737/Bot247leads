@@ -198,26 +198,44 @@ def process_chatbot_data():
     job_statuses = []
     try:
         all_ids = get_distinct_chatbot_ids()
+        print(f"Found {len(all_ids)} distinct chatbot IDs: {all_ids}")
+        
+        # Collect all conversations from all chatbots
+        all_conversations = []
         total_leads = 0
         
-        for id in all_ids:
+        for chatbot_id in all_ids:
             try:
-                conversations = fetch_all_conversations(id)
-                leads = extract_leads(conversations)
-                total_leads += leads['total_leads']
-                print(f"Chatbot ID: {id}, Total Leads: {leads['total_leads']}")
+                print(f"Fetching conversations for chatbot: {chatbot_id}")
+                conversations = fetch_all_conversations(chatbot_id)
+                all_conversations.extend(conversations)
+                print(f"Fetched {len(conversations)} conversations for chatbot {chatbot_id}")
             except Exception as e:
-                print(f"Error processing chatbot {id}: {e}")
+                print(f"Error fetching conversations for chatbot {chatbot_id}: {e}")
+        
+        print(f"Total conversations collected: {len(all_conversations)}")
+        
+        # Process all conversations at once
+        if all_conversations:
+            leads = extract_leads(all_conversations)
+            total_leads = leads['total_leads']
+            print(f"Total leads extracted: {total_leads}")
+        else:
+            print("No conversations found to process")
         
         # Update job_status in insights_schedule table
         status = {
             "error": None,
             "status": "success",
             "job_name": "collect_leads",
+            "total_chatbots": len(all_ids),
+            "total_conversations": len(all_conversations),
+            "total_leads": total_leads,
             "timestamp": datetime.now().isoformat()
         }
         
     except Exception as e:
+        print(f"Error in process_chatbot_data: {e}")
         status = {
             "error": str(e),
             "status": "error",
@@ -225,10 +243,14 @@ def process_chatbot_data():
             "timestamp": datetime.now().isoformat()
         }
     
-    supabase.table('insights_schedule').upsert({
-        'job_status': [status],
-        'created_at': datetime.now().isoformat()
-    }).execute()
+    try:
+        supabase.table('insights_schedule').upsert({
+            'job_status': [status],
+            'created_at': datetime.now().isoformat()
+        }).execute()
+        print("Job status updated successfully")
+    except Exception as e:
+        print(f"Error updating job status: {e}")
 
 
 if __name__ == "__main__":
