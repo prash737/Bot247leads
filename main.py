@@ -43,7 +43,7 @@ def get_distinct_chatbot_ids():
         offset = 0
         while True:
             # Fetch from credentials table instead of testing_zaps2
-            response = supabase.table('credentials').select(
+            response = supabase.table('testing_zaps2').select(
                 'chatbot_id').range(offset, offset + 999).execute()
             if not response.data:
                 break
@@ -60,7 +60,8 @@ def get_distinct_chatbot_ids():
         print(f"Found chatbot IDs from credentials table: {list(all_ids)}")
         return list(all_ids)
     except Exception as e:
-        print(f"Error fetching distinct chatbot IDs from credentials table: {e}")
+        print(
+            f"Error fetching distinct chatbot IDs from credentials table: {e}")
         return []
 
 
@@ -156,19 +157,20 @@ def extract_leads(conversations):
                 # Get session_id from the conversation that this lead belongs to
                 lead_conversation_id = lead.get("conversation_id")
                 session_id = None
-                
+
                 # Find the conversation this lead belongs to
                 for c in chatbot_convos:
                     if c.get("id") == lead_conversation_id:
                         session_id = c.get("session_id")
                         break
-                
+
                 lead_data = {
                     "chatbot_id": chatbot_id,
                     "name": lead["found_data"]["name"] or "000",
                     "email": lead["found_data"]["email"] or "000",
                     "phone": lead["found_data"]["phone"] or "000",
-                    "session_id": session_id  # This will be NULL if session_id is None
+                    "session_id":
+                    session_id  # This will be NULL if session_id is None
                 }
 
                 if lead_data["email"] != "000" or lead_data["phone"] != "000":
@@ -201,22 +203,26 @@ def process_chatbot_data():
     try:
         all_ids = get_distinct_chatbot_ids()
         print(f"Found {len(all_ids)} distinct chatbot IDs: {all_ids}")
-        
+
         # Collect all conversations from all chatbots
         all_conversations = []
         total_leads = 0
-        
+
         for chatbot_id in all_ids:
             try:
                 print(f"Fetching conversations for chatbot: {chatbot_id}")
                 conversations = fetch_all_conversations(chatbot_id)
                 all_conversations.extend(conversations)
-                print(f"Fetched {len(conversations)} conversations for chatbot {chatbot_id}")
+                print(
+                    f"Fetched {len(conversations)} conversations for chatbot {chatbot_id}"
+                )
             except Exception as e:
-                print(f"Error fetching conversations for chatbot {chatbot_id}: {e}")
-        
+                print(
+                    f"Error fetching conversations for chatbot {chatbot_id}: {e}"
+                )
+
         print(f"Total conversations collected: {len(all_conversations)}")
-        
+
         # Process all conversations at once
         if all_conversations:
             leads = extract_leads(all_conversations)
@@ -224,7 +230,7 @@ def process_chatbot_data():
             print(f"Total leads extracted: {total_leads}")
         else:
             print("No conversations found to process")
-        
+
         # Update job_status in insights_schedule table
         status = {
             "error": None,
@@ -235,7 +241,7 @@ def process_chatbot_data():
             "total_leads": total_leads,
             "timestamp": datetime.now().isoformat()
         }
-        
+
     except Exception as e:
         print(f"Error in process_chatbot_data: {e}")
         status = {
@@ -244,11 +250,12 @@ def process_chatbot_data():
             "job_name": "collect_leads",
             "timestamp": datetime.now().isoformat()
         }
-    
+
     try:
         supabase.table('insights_schedule').upsert({
             'job_status': [status],
-            'created_at': datetime.now().isoformat()
+            'created_at':
+            datetime.now().isoformat()
         }).execute()
         print("Job status updated successfully")
     except Exception as e:
