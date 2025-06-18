@@ -42,7 +42,8 @@ def get_distinct_chatbot_ids():
         all_ids = set()
         offset = 0
         while True:
-            response = supabase.table('testing_zaps2').select(
+            # Fetch from credentials table instead of testing_zaps2
+            response = supabase.table('credentials').select(
                 'chatbot_id').range(offset, offset + 999).execute()
             if not response.data:
                 break
@@ -56,9 +57,10 @@ def get_distinct_chatbot_ids():
 
             offset += 1000
 
+        print(f"Found chatbot IDs from credentials table: {list(all_ids)}")
         return list(all_ids)
     except Exception as e:
-        print(f"Error fetching distinct chatbot IDs: {e}")
+        print(f"Error fetching distinct chatbot IDs from credentials table: {e}")
         return []
 
 
