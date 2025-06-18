@@ -145,31 +145,46 @@ def extract_leads(conversations):
                         convo_lead["found_data"]["phone"] = phone
                         has_valid_phone = True
 
-                # Extract name
+                # Extract name with improved logic
                 if not convo_lead["found_data"]["name"]:
                     content_lower = content.lower()
                     for prefix in name_prefixes:
                         if prefix in content_lower:
-                            name_part = content_lower.split(prefix,
-                                                            1)[1].strip()
-                            name_match = re.search(r'([^.,;!?\n]*)', name_part)
+                            name_part = content_lower.split(prefix, 1)[1].strip()
+                            
+                            # Remove phone numbers and emails from name extraction
+                            name_part = re.sub(phone_pattern, '', name_part, flags=re.IGNORECASE)
+                            name_part = re.sub(email_pattern, '', name_part, flags=re.IGNORECASE)
+                            
+                            # Extract clean name
+                            name_match = re.search(r'([^.,;!?\n0-9]*)', name_part)
                             if name_match:
                                 potential_name = name_match.group(1).strip()
+                                
+                                # Remove common stopwords and numbers
                                 stopwords = [
                                     ' and ', ' from ', ' i ', ' am ', ' a ',
-                                    ' an ', ' the ', ' here ', ' to ', ' for '
+                                    ' an ', ' the ', ' here ', ' to ', ' for ',
+                                    ' with ', ' at ', ' is ', ' are ', ' my '
                                 ]
                                 for word in stopwords:
                                     if f" {word} " in f" {potential_name} ":
-                                        potential_name = potential_name.split(
-                                            word)[0].strip()
+                                        potential_name = potential_name.split(word)[0].strip()
+                                
+                                # Remove any remaining numbers and clean up
+                                potential_name = re.sub(r'\d+', '', potential_name).strip()
+                                potential_name = re.sub(r'\s+', ' ', potential_name).strip()
+                                
+                                # Capitalize properly
                                 potential_name = ' '.join(
-                                    word.capitalize()
-                                    for word in potential_name.split())
-                                if 1 <= len(potential_name.split(
-                                )) <= 3 and 2 < len(potential_name) < 40:
-                                    convo_lead["found_data"][
-                                        "name"] = potential_name
+                                    word.capitalize() for word in potential_name.split() if word.isalpha()
+                                )
+                                
+                                # Validate name length and content
+                                if (1 <= len(potential_name.split()) <= 3 and 
+                                    2 < len(potential_name) < 40 and 
+                                    potential_name.replace(' ', '').isalpha()):
+                                    convo_lead["found_data"]["name"] = potential_name
                                     break
 
             if has_valid_email or has_valid_phone:
@@ -218,10 +233,16 @@ def extract_leads(conversations):
                     
                     # Insert only if not duplicate
                     if not is_duplicate:
-                        supabase.table('collected_leads').insert(lead_data).execute()
-                        print(f"✓ Inserted lead for chatbot: {chatbot_id}, name: {lead_data['name']}, email: {lead_data['email']}, phone: {lead_data['phone']}")
+                        insert_result = supabase.table('collected_leads').insert(lead_data).execute()
+                        print(f"✓ Inserted lead for chatbot: {chatbot_id}, name: '{lead_data['name']}', email: '{lead_data['email']}', phone: '{lead_data['phone']}', session_id: {lead_data['session_id']}")
+                        
+                        # Extra logging for SIBM chatbot
+                        if 'sibm' in chatbot_id.lower():
+                            print(f"  🔍 SIBM lead details - ID: {insert_result.data[0].get('id') if insert_result.data else 'unknown'}")
                     else:
                         print(f"⚠ Skipped duplicate lead for chatbot: {chatbot_id}")
+                else:
+                    print(f"  ⚠ No valid email or phone found for conversation {lead_conversation_id}")
         except Exception as e:
             print(f"Error inserting leads for chatbot {chatbot_id}: {e}")
 
@@ -248,6 +269,17 @@ def process_chatbot_data():
                 if conversations:
                     total_conversations_processed += len(conversations)
                     print(f"  Processing {len(conversations)} conversations for lead extraction...")
+                    
+                    # Add specific debugging for SIBM or problematic chatbots
+                    if 'sibm' in chatbot_id.lower():
+                        print(f"  🔍 SIBM chatbot detected - enabling detailed logging")
+                        # Show sample conversation for debugging
+                        if conversations:
+                            sample_convo = conversations[0]
+                            print(f"  📝 Sample conversation ID: {sample_convo.get('id')}")
+                            if 'messages' in sample_convo and sample_convo['messages']:
+                                for msg in sample_convo['messages'][:3]:  # Show first 3 messages
+                                    print(f"    {msg.get('role', 'unknown')}: {msg.get('content', '')[:100]}...")
                     
                     # Extract leads for this chatbot only
                     leads = extract_leads(conversations)
@@ -283,7 +315,7 @@ def process_chatbot_data():
             "failed_chatbots": len(failed_chatbots),
             "chatbot_ids_processed": successfully_processed,
             "chatbot_ids_failed": failed_chatbots,
-            "total_conversations": len(all_conversations),
+            "total_conversations": total_conversations_processed,
             "total_leads": total_leads,
             "timestamp": datetime.now().isoformat()
         }
