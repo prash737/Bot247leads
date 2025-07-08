@@ -115,16 +115,28 @@ def extract_leads(conversations):
             chatbot_conversations[chatbot_id] = []
         chatbot_conversations[chatbot_id].append(convo)
 
+    # Improved patterns for better matching
     email_pattern = r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b'
-    phone_pattern = r'(?:\+?(?:91|1)?[-\s]?)?(?:\(?\d{3}\)?[-\s]?)?\d{3}[-\s]?\d{4}'
-    name_prefixes = ['my name is', 'i am', 'this is', 'i\'m', 'call me']
-    MIN_PHONE_DIGITS = 8
+    phone_patterns = [
+        r'\+?\d{1,4}[-.\s]?\(?\d{1,4}\)?[-.\s]?\d{1,4}[-.\s]?\d{1,9}',  # International format
+        r'\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}',  # US format
+        r'\d{10,15}',  # Simple digits
+        r'\+\d{8,15}'  # International with plus
+    ]
+    
+    # More comprehensive name patterns
+    name_prefixes = [
+        'my name is', 'i am', 'this is', 'i\'m', 'call me', 'name is',
+        'i\'m called', 'you can call me', 'my name\'s', 'name:', 'i go by'
+    ]
+    MIN_PHONE_DIGITS = 7  # Reduced from 8 to catch more numbers
 
     for chatbot_id, chatbot_convos in chatbot_conversations.items():
         chatbot_leads = []
+        print(f"  Processing {len(chatbot_convos)} conversations for {chatbot_id}")
 
         for convo in chatbot_convos:
-            if "messages" not in convo:
+            if "messages" not in convo or not convo["messages"]:
                 continue
 
             convo_lead = {
@@ -139,73 +151,101 @@ def extract_leads(conversations):
 
             has_valid_email = False
             has_valid_phone = False
+            user_messages = []
 
+            # Collect all user messages for analysis
             for message in convo["messages"]:
-                if message.get("role") != "user":
-                    continue
+                if message.get("role") == "user":
+                    content = message.get("content", "").strip()
+                    if content:
+                        user_messages.append(content)
 
-                content = message.get("content", "")
+            # Process all user messages
+            for content in user_messages:
+                content_lower = content.lower()
 
-                # Extract email
-                emails = re.findall(email_pattern, content)
+                # Extract email (more lenient)
+                emails = re.findall(email_pattern, content, re.IGNORECASE)
                 if emails and not convo_lead["found_data"]["email"]:
-                    convo_lead["found_data"]["email"] = emails[0]
-                    has_valid_email = True
+                    # Take the first valid email
+                    for email in emails:
+                        if '@' in email and '.' in email.split('@')[1]:
+                            convo_lead["found_data"]["email"] = email.lower()
+                            has_valid_email = True
+                            break
 
-                # Extract phone
-                phones = re.findall(phone_pattern, content)
-                if phones and not convo_lead["found_data"]["phone"]:
-                    phone = re.sub(r'[^0-9+]', '', phones[0])
-                    if len(phone.replace('+', '')) >= MIN_PHONE_DIGITS:
-                        convo_lead["found_data"]["phone"] = phone
-                        has_valid_phone = True
+                # Extract phone (try multiple patterns)
+                if not convo_lead["found_data"]["phone"]:
+                    for pattern in phone_patterns:
+                        phones = re.findall(pattern, content)
+                        if phones:
+                            for phone in phones:
+                                # Clean phone number
+                                clean_phone = re.sub(r'[^\d+]', '', phone)
+                                digit_count = len(clean_phone.replace('+', ''))
+                                
+                                if digit_count >= MIN_PHONE_DIGITS:
+                                    convo_lead["found_data"]["phone"] = clean_phone
+                                    has_valid_phone = True
+                                    break
+                            if has_valid_phone:
+                                break
 
-                # Extract name with improved logic
+                # Extract name (simplified and more flexible)
                 if not convo_lead["found_data"]["name"]:
-                    content_lower = content.lower()
+                    # Try with name prefixes
                     for prefix in name_prefixes:
                         if prefix in content_lower:
                             name_part = content_lower.split(prefix, 1)[1].strip()
                             
-                            # Remove phone numbers and emails from name extraction
-                            name_part = re.sub(phone_pattern, '', name_part, flags=re.IGNORECASE)
+                            # Remove common punctuation and clean up
+                            name_part = re.sub(r'[.,;!?\n\t].*', '', name_part).strip()
+                            
+                            # Remove phone and email patterns
+                            for pattern in phone_patterns:
+                                name_part = re.sub(pattern, '', name_part, flags=re.IGNORECASE)
                             name_part = re.sub(email_pattern, '', name_part, flags=re.IGNORECASE)
                             
-                            # Extract clean name
-                            name_match = re.search(r'([^.,;!?\n0-9]*)', name_part)
-                            if name_match:
-                                potential_name = name_match.group(1).strip()
-                                
-                                # Remove common stopwords and numbers
-                                stopwords = [
-                                    ' and ', ' from ', ' i ', ' am ', ' a ',
-                                    ' an ', ' the ', ' here ', ' to ', ' for ',
-                                    ' with ', ' at ', ' is ', ' are ', ' my '
-                                ]
-                                for word in stopwords:
-                                    if f" {word} " in f" {potential_name} ":
-                                        potential_name = potential_name.split(word)[0].strip()
-                                
-                                # Remove any remaining numbers and clean up
-                                potential_name = re.sub(r'\d+', '', potential_name).strip()
-                                potential_name = re.sub(r'\s+', ' ', potential_name).strip()
-                                
+                            # Extract potential name (first 1-3 words)
+                            words = name_part.split()[:3]
+                            potential_name = ' '.join(word for word in words if word.isalpha() and len(word) > 1)
+                            
+                            if potential_name and 2 <= len(potential_name) <= 50:
                                 # Capitalize properly
-                                potential_name = ' '.join(
-                                    word.capitalize() for word in potential_name.split() if word.isalpha()
-                                )
-                                
-                                # Validate name length and content
-                                if (1 <= len(potential_name.split()) <= 3 and 
-                                    2 < len(potential_name) < 40 and 
-                                    potential_name.replace(' ', '').isalpha()):
-                                    convo_lead["found_data"]["name"] = potential_name
+                                convo_lead["found_data"]["name"] = ' '.join(word.capitalize() for word in potential_name.split())
+                                break
+                    
+                    # If no name found with prefixes, try to extract from sentences mentioning names
+                    if not convo_lead["found_data"]["name"]:
+                        # Look for patterns like "Hi, I'm John" or "Hello, this is Mary"
+                        name_patterns = [
+                            r'hi,?\s*i\'?m\s+([a-zA-Z]+)',
+                            r'hello,?\s*this\s+is\s+([a-zA-Z]+)',
+                            r'my\s+name\s+([a-zA-Z]+)',
+                        ]
+                        
+                        for pattern in name_patterns:
+                            match = re.search(pattern, content_lower)
+                            if match:
+                                name = match.group(1).strip()
+                                if name.isalpha() and len(name) > 1:
+                                    convo_lead["found_data"]["name"] = name.capitalize()
                                     break
 
-            if has_valid_email or has_valid_phone:
+            # More lenient lead qualification - consider ANY contact info as a lead
+            if has_valid_email or has_valid_phone or convo_lead["found_data"]["name"]:
                 chatbot_leads.append(convo_lead)
                 leads["leads"].append(convo_lead)
                 leads["total_leads"] += 1
+                
+                # Debug output for specific chatbots
+                if chatbot_id in ['kalyani', 'sibm'] or 'sibm' in chatbot_id.lower():
+                    print(f"    🎯 Found lead in {chatbot_id}: Name='{convo_lead['found_data']['name']}', Email='{convo_lead['found_data']['email']}', Phone='{convo_lead['found_data']['phone']}'")
+                    print(f"       Conversation ID: {convo_lead['conversation_id']}")
+                    if user_messages:
+                        print(f"       Sample user message: {user_messages[0][:100]}...")
+
+        print(f"  Found {len(chatbot_leads)} leads for {chatbot_id}")
 
         try:
             for lead in chatbot_leads:
