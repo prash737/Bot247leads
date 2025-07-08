@@ -11,6 +11,7 @@ import io
 import calendar
 import json
 from openai import OpenAI
+import google.generativeai as genai
 
 # Initialize Supabase client
 import os
@@ -20,7 +21,25 @@ from config import Config
 Config.validate()
 
 supabase: Client = create_client(Config.SUPABASE_URL, Config.SUPABASE_KEY)
-openai_client = OpenAI(api_key=Config.OPENAI_API_KEY)
+
+# Initialize AI clients with error handling
+openai_client = None
+gemini_model = None
+
+try:
+    if Config.OPENAI_API_KEY:
+        openai_client = OpenAI(api_key=Config.OPENAI_API_KEY)
+        print("✓ OpenAI client initialized")
+except Exception as e:
+    print(f"⚠ OpenAI initialization failed: {e}")
+
+try:
+    if Config.GEMINI_API_KEY:
+        genai.configure(api_key=Config.GEMINI_API_KEY)
+        gemini_model = genai.GenerativeModel('gemini-pro')
+        print("✓ Gemini client initialized")
+except Exception as e:
+    print(f"⚠ Gemini initialization failed: {e}")
 
 
 def fetch_all_conversations(chatbot_id, batch_size=500):
@@ -110,18 +129,18 @@ def get_distinct_chatbot_ids():
 
 def extract_leads_with_openai(conversation_messages):
     """Use OpenAI to extract lead information from conversation messages"""
+    if not openai_client:
+        raise Exception("OpenAI client not available")
+        
     try:
         # Prepare conversation text for OpenAI
         conversation_text = ""
-        user_messages_only = []
         
         for message in conversation_messages:
             role = message.get("role", "unknown")
             content = message.get("content", "").strip()
             if content:
                 conversation_text += f"{role}: {content}\n"
-                if role == "user":
-                    user_messages_only.append(content)
         
         if not conversation_text.strip():
             return {"name": None, "email": None, "phone": None}
@@ -168,40 +187,7 @@ Replace null with actual values if found, keep null if not found.
                 json_text = response_text[json_start:json_end]
                 lead_data = json.loads(json_text)
                 
-                # Enhanced validation and cleaning
-                name = lead_data.get("name")
-                email = lead_data.get("email") 
-                phone = lead_data.get("phone")
-                
-                # Validate name (should be actual names, not generic terms)
-                valid_name = None
-                if name and isinstance(name, str):
-                    name = name.strip()
-                    if (name.lower() not in ['null', 'none', '', 'user', 'customer', 'client', 'test', 'example'] and
-                        len(name) > 1 and not name.isdigit()):
-                        valid_name = name
-                
-                # Validate email
-                valid_email = None
-                if email and isinstance(email, str):
-                    email = email.strip().lower()
-                    if ('@' in email and '.' in email.split('@')[1] and 
-                        email not in ['test@test.com', 'example@example.com', 'user@example.com']):
-                        valid_email = email
-                
-                # Validate phone
-                valid_phone = None
-                if phone and isinstance(phone, str):
-                    # Clean phone number
-                    cleaned_phone = re.sub(r'[^\d+]', '', phone.strip())
-                    if len(cleaned_phone) >= 7 and cleaned_phone not in ['1234567890', '0000000000']:
-                        valid_phone = phone.strip()
-                
-                return {
-                    "name": valid_name,
-                    "email": valid_email,
-                    "phone": valid_phone
-                }
+                return validate_and_clean_lead_data(lead_data)
             else:
                 return {"name": None, "email": None, "phone": None}
                 
@@ -211,7 +197,230 @@ Replace null with actual values if found, keep null if not found.
             
     except Exception as e:
         print(f"OpenAI lead extraction error: {e}")
+        raise e
+
+
+def extract_leads_with_gemini(conversation_messages):
+    """Use Gemini to extract lead information from conversation messages"""
+    if not gemini_model:
+        raise Exception("Gemini client not available")
+        
+    try:
+        # Prepare conversation text for Gemini
+        conversation_text = ""
+        
+        for message in conversation_messages:
+            role = message.get("role", "unknown")
+            content = message.get("content", "").strip()
+            if content:
+                conversation_text += f"{role}: {content}\n"
+        
+        if not conversation_text.strip():
+            return {"name": None, "email": None, "phone": None}
+        
+        # Enhanced Gemini prompt for better lead extraction
+        prompt = f"""
+You are an expert lead extraction assistant. Analyze this conversation and extract contact information.
+
+RULES:
+1. Extract ONLY genuine contact information that the user provides about themselves
+2. Ignore any example data, test data, or placeholder information
+3. Names should be real personal names (not company names or generic terms)
+4. Emails must have valid format with @ symbol and domain
+5. Phone numbers should be at least 7 digits when cleaned
+
+CONVERSATION:
+{conversation_text}
+
+Return ONLY valid JSON with these exact fields:
+{{"name": null, "email": null, "phone": null}}
+
+Replace null with actual values if found, keep null if not found.
+"""
+        
+        response = gemini_model.generate_content(prompt)
+        response_text = response.text.strip()
+        
+        try:
+            # Clean up response to extract JSON
+            json_start = response_text.find('{')
+            json_end = response_text.rfind('}') + 1
+            
+            if json_start != -1 and json_end != -1:
+                json_text = response_text[json_start:json_end]
+                lead_data = json.loads(json_text)
+                
+                return validate_and_clean_lead_data(lead_data)
+            else:
+                return {"name": None, "email": None, "phone": None}
+                
+        except json.JSONDecodeError as je:
+            print(f"JSON parse error for Gemini response: {response_text}. Error: {je}")
+            return {"name": None, "email": None, "phone": None}
+            
+    except Exception as e:
+        print(f"Gemini lead extraction error: {e}")
+        raise e
+
+
+def extract_leads_with_patterns(conversation_messages):
+    """Fallback function using pattern matching to extract lead information"""
+    try:
+        # Combine all user messages
+        all_text = ""
+        for message in conversation_messages:
+            if message.get("role") == "user":
+                content = message.get("content", "").strip()
+                if content:
+                    all_text += f" {content}"
+        
+        if not all_text.strip():
+            return {"name": None, "email": None, "phone": None}
+        
+        # Enhanced patterns for better matching
+        email_pattern = r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b'
+        phone_patterns = [
+            r'\+?\d{1,4}[-.\s]?\(?\d{1,4}\)?[-.\s]?\d{1,4}[-.\s]?\d{1,9}',  # International format
+            r'\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}',  # US format
+            r'\d{10,15}',  # Simple digits
+            r'\+\d{8,15}'  # International with plus
+        ]
+        
+        # Enhanced name patterns
+        name_prefixes = [
+            'my name is', 'i am', 'this is', 'i\'m', 'call me', 'name is',
+            'i\'m called', 'you can call me', 'my name\'s', 'name:', 'i go by'
+        ]
+        
+        # Extract email
+        email_matches = re.findall(email_pattern, all_text, re.IGNORECASE)
+        valid_email = None
+        for email in email_matches:
+            email = email.lower().strip()
+            if email not in ['test@test.com', 'example@example.com', 'user@example.com']:
+                valid_email = email
+                break
+        
+        # Extract phone
+        valid_phone = None
+        for pattern in phone_patterns:
+            phone_matches = re.findall(pattern, all_text)
+            for phone in phone_matches:
+                cleaned_phone = re.sub(r'[^\d+]', '', phone.strip())
+                if len(cleaned_phone) >= 7 and cleaned_phone not in ['1234567890', '0000000000']:
+                    valid_phone = phone.strip()
+                    break
+            if valid_phone:
+                break
+        
+        # Extract name (simplified pattern matching)
+        valid_name = None
+        text_lower = all_text.lower()
+        for prefix in name_prefixes:
+            if prefix in text_lower:
+                # Find the text after the prefix
+                start_idx = text_lower.find(prefix) + len(prefix)
+                remaining_text = all_text[start_idx:start_idx+50].strip()  # Look ahead 50 chars
+                
+                # Extract potential name (first 1-3 words that look like names)
+                words = remaining_text.split()[:3]
+                potential_name = ""
+                
+                for word in words:
+                    clean_word = re.sub(r'[^\w\s]', '', word).strip()
+                    if (clean_word and clean_word[0].isupper() and 
+                        clean_word.lower() not in ['null', 'none', 'user', 'customer', 'client', 'test', 'example'] and
+                        not clean_word.isdigit() and '@' not in clean_word and len(clean_word) > 1):
+                        potential_name += f"{clean_word} "
+                    else:
+                        break
+                
+                if potential_name.strip():
+                    valid_name = potential_name.strip()
+                    break
+        
+        return {
+            "name": valid_name,
+            "email": valid_email,
+            "phone": valid_phone
+        }
+        
+    except Exception as e:
+        print(f"Pattern matching lead extraction error: {e}")
         return {"name": None, "email": None, "phone": None}
+
+
+def validate_and_clean_lead_data(lead_data):
+    """Common validation and cleaning for lead data from AI responses"""
+    # Enhanced validation and cleaning
+    name = lead_data.get("name")
+    email = lead_data.get("email") 
+    phone = lead_data.get("phone")
+    
+    # Validate name (should be actual names, not generic terms)
+    valid_name = None
+    if name and isinstance(name, str):
+        name = name.strip()
+        if (name.lower() not in ['null', 'none', '', 'user', 'customer', 'client', 'test', 'example'] and
+            len(name) > 1 and not name.isdigit()):
+            valid_name = name
+    
+    # Validate email
+    valid_email = None
+    if email and isinstance(email, str):
+        email = email.strip().lower()
+        if ('@' in email and '.' in email.split('@')[1] and 
+            email not in ['test@test.com', 'example@example.com', 'user@example.com']):
+            valid_email = email
+    
+    # Validate phone
+    valid_phone = None
+    if phone and isinstance(phone, str):
+        # Clean phone number
+        cleaned_phone = re.sub(r'[^\d+]', '', phone.strip())
+        if len(cleaned_phone) >= 7 and cleaned_phone not in ['1234567890', '0000000000']:
+            valid_phone = phone.strip()
+    
+    return {
+        "name": valid_name,
+        "email": valid_email,
+        "phone": valid_phone
+    }
+
+
+def extract_leads_with_fallback(conversation_messages):
+    """Extract leads with AI fallback system: OpenAI -> Gemini -> Pattern Matching"""
+    extraction_method = "unknown"
+    
+    # Try OpenAI first
+    if openai_client:
+        try:
+            result = extract_leads_with_openai(conversation_messages)
+            extraction_method = "openai"
+            print(f"    ✓ Used OpenAI for lead extraction")
+            return result, extraction_method
+        except Exception as e:
+            print(f"    ⚠ OpenAI failed: {e}")
+    
+    # Try Gemini if OpenAI fails
+    if gemini_model:
+        try:
+            result = extract_leads_with_gemini(conversation_messages)
+            extraction_method = "gemini"
+            print(f"    ✓ Used Gemini for lead extraction (OpenAI fallback)")
+            return result, extraction_method
+        except Exception as e:
+            print(f"    ⚠ Gemini failed: {e}")
+    
+    # Use pattern matching as final fallback
+    try:
+        result = extract_leads_with_patterns(conversation_messages)
+        extraction_method = "patterns"
+        print(f"    ✓ Used pattern matching for lead extraction (AI fallback)")
+        return result, extraction_method
+    except Exception as e:
+        print(f"    ✗ All extraction methods failed: {e}")
+        return {"name": None, "email": None, "phone": None}, "failed"
 
 
 def extract_leads(conversations):
@@ -269,14 +478,15 @@ def extract_leads(conversations):
                     if content:
                         user_messages.append(content)
 
-            # Use OpenAI to extract lead information
+            # Use AI fallback system to extract lead information
             if user_messages:
-                openai_lead_data = extract_leads_with_openai(convo["messages"])
+                ai_lead_data, method_used = extract_leads_with_fallback(convo["messages"])
                 
-                # Update conversation lead with OpenAI extracted data
-                convo_lead["found_data"]["name"] = openai_lead_data.get("name")
-                convo_lead["found_data"]["email"] = openai_lead_data.get("email")
-                convo_lead["found_data"]["phone"] = openai_lead_data.get("phone")
+                # Update conversation lead with AI extracted data
+                convo_lead["found_data"]["name"] = ai_lead_data.get("name")
+                convo_lead["found_data"]["email"] = ai_lead_data.get("email")
+                convo_lead["found_data"]["phone"] = ai_lead_data.get("phone")
+                convo_lead["extraction_method"] = method_used
                 
                 has_valid_email = bool(convo_lead["found_data"]["email"])
                 has_valid_phone = bool(convo_lead["found_data"]["phone"])
