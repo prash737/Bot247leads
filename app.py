@@ -226,6 +226,43 @@ async def get_job_status():
             "timestamp": datetime.now().isoformat()
         })
 
+@app.post("/api/test-leads")
+async def test_lead_system():
+    """Run comprehensive lead testing across all difficulty levels"""
+    try:
+        from test_leads import LeadTester
+        
+        tester = LeadTester()
+        tester.run_comprehensive_test()
+        
+        # Calculate summary statistics
+        total_passed = sum(tester.test_results[level]["passed"] for level in ["easy", "medium", "advanced"])
+        total_failed = sum(tester.test_results[level]["failed"] for level in ["easy", "medium", "advanced"])
+        total_tests = total_passed + total_failed
+        success_rate = (total_passed / total_tests * 100) if total_tests > 0 else 0
+        
+        return {
+            "status": "success",
+            "message": "Lead testing completed successfully",
+            "data": {
+                "summary": {
+                    "total_tests": total_tests,
+                    "passed": total_passed,
+                    "failed": total_failed,
+                    "success_rate": round(success_rate, 2)
+                },
+                "detailed_results": tester.test_results
+            },
+            "timestamp": datetime.now().isoformat()
+        }
+    except Exception as e:
+        logger.error(f"Error in lead testing: {e}")
+        raise HTTPException(status_code=500, detail={
+            "status": "error",
+            "error": str(e),
+            "timestamp": datetime.now().isoformat()
+        })
+
 if __name__ == '__main__':
     uvicorn.run(
         app, 
