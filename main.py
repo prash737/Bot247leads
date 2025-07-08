@@ -9,6 +9,8 @@ from textblob import TextBlob
 import re
 import io
 import calendar
+import json
+from openai import OpenAI
 
 # Initialize Supabase client
 import os
@@ -18,6 +20,7 @@ from config import Config
 Config.validate()
 
 supabase: Client = create_client(Config.SUPABASE_URL, Config.SUPABASE_KEY)
+openai_client = OpenAI(api_key=Config.OPENAI_API_KEY)
 
 
 def fetch_all_conversations(chatbot_id, batch_size=500):
@@ -105,6 +108,73 @@ def get_distinct_chatbot_ids():
         return []
 
 
+def extract_leads_with_openai(conversation_messages):
+    """Use OpenAI to extract lead information from conversation messages"""
+    try:
+        # Prepare conversation text for OpenAI
+        conversation_text = ""
+        for message in conversation_messages:
+            role = message.get("role", "unknown")
+            content = message.get("content", "").strip()
+            if content:
+                conversation_text += f"{role}: {content}\n"
+        
+        if not conversation_text.strip():
+            return {"name": None, "email": None, "phone": None}
+        
+        # OpenAI prompt for lead extraction
+        prompt = f"""
+Analyze the following conversation and extract any lead information (name, email, phone number).
+Return ONLY a valid JSON object with the fields: name, email, phone.
+If any field is not found, set it to null.
+Be very careful to extract complete and valid contact information.
+
+Conversation:
+{conversation_text}
+
+JSON Response:
+"""
+        
+        response = openai_client.chat.completions.create(
+            model="gpt-3.5-turbo",
+            messages=[
+                {"role": "system", "content": "You are a lead extraction assistant. Extract contact information from conversations and return only valid JSON."},
+                {"role": "user", "content": prompt}
+            ],
+            max_tokens=200,
+            temperature=0.1
+        )
+        
+        # Parse OpenAI response
+        response_text = response.choices[0].message.content.strip()
+        
+        # Try to extract JSON from response
+        try:
+            # Clean up response if it has extra text
+            json_start = response_text.find('{')
+            json_end = response_text.rfind('}') + 1
+            if json_start != -1 and json_end != -1:
+                json_text = response_text[json_start:json_end]
+                lead_data = json.loads(json_text)
+                
+                # Validate and clean the extracted data
+                return {
+                    "name": lead_data.get("name") if lead_data.get("name") and lead_data.get("name").lower() not in ['null', 'none', ''] else None,
+                    "email": lead_data.get("email") if lead_data.get("email") and '@' in str(lead_data.get("email", '')) else None,
+                    "phone": lead_data.get("phone") if lead_data.get("phone") and len(str(lead_data.get("phone", '')).replace('+', '').replace('-', '').replace(' ', '').replace('(', '').replace(')', '')) >= 7 else None
+                }
+            else:
+                return {"name": None, "email": None, "phone": None}
+                
+        except json.JSONDecodeError:
+            print(f"Failed to parse OpenAI JSON response: {response_text}")
+            return {"name": None, "email": None, "phone": None}
+            
+    except Exception as e:
+        print(f"OpenAI lead extraction error: {e}")
+        return {"name": None, "email": None, "phone": None}
+
+
 def extract_leads(conversations):
     leads = {"total_leads": 0, "leads": []}
 
@@ -160,77 +230,17 @@ def extract_leads(conversations):
                     if content:
                         user_messages.append(content)
 
-            # Process all user messages
-            for content in user_messages:
-                content_lower = content.lower()
-
-                # Extract email (more lenient)
-                emails = re.findall(email_pattern, content, re.IGNORECASE)
-                if emails and not convo_lead["found_data"]["email"]:
-                    # Take the first valid email
-                    for email in emails:
-                        if '@' in email and '.' in email.split('@')[1]:
-                            convo_lead["found_data"]["email"] = email.lower()
-                            has_valid_email = True
-                            break
-
-                # Extract phone (try multiple patterns)
-                if not convo_lead["found_data"]["phone"]:
-                    for pattern in phone_patterns:
-                        phones = re.findall(pattern, content)
-                        if phones:
-                            for phone in phones:
-                                # Clean phone number
-                                clean_phone = re.sub(r'[^\d+]', '', phone)
-                                digit_count = len(clean_phone.replace('+', ''))
-                                
-                                if digit_count >= MIN_PHONE_DIGITS:
-                                    convo_lead["found_data"]["phone"] = clean_phone
-                                    has_valid_phone = True
-                                    break
-                            if has_valid_phone:
-                                break
-
-                # Extract name (simplified and more flexible)
-                if not convo_lead["found_data"]["name"]:
-                    # Try with name prefixes
-                    for prefix in name_prefixes:
-                        if prefix in content_lower:
-                            name_part = content_lower.split(prefix, 1)[1].strip()
-                            
-                            # Remove common punctuation and clean up
-                            name_part = re.sub(r'[.,;!?\n\t].*', '', name_part).strip()
-                            
-                            # Remove phone and email patterns
-                            for pattern in phone_patterns:
-                                name_part = re.sub(pattern, '', name_part, flags=re.IGNORECASE)
-                            name_part = re.sub(email_pattern, '', name_part, flags=re.IGNORECASE)
-                            
-                            # Extract potential name (first 1-3 words)
-                            words = name_part.split()[:3]
-                            potential_name = ' '.join(word for word in words if word.isalpha() and len(word) > 1)
-                            
-                            if potential_name and 2 <= len(potential_name) <= 50:
-                                # Capitalize properly
-                                convo_lead["found_data"]["name"] = ' '.join(word.capitalize() for word in potential_name.split())
-                                break
-                    
-                    # If no name found with prefixes, try to extract from sentences mentioning names
-                    if not convo_lead["found_data"]["name"]:
-                        # Look for patterns like "Hi, I'm John" or "Hello, this is Mary"
-                        name_patterns = [
-                            r'hi,?\s*i\'?m\s+([a-zA-Z]+)',
-                            r'hello,?\s*this\s+is\s+([a-zA-Z]+)',
-                            r'my\s+name\s+([a-zA-Z]+)',
-                        ]
-                        
-                        for pattern in name_patterns:
-                            match = re.search(pattern, content_lower)
-                            if match:
-                                name = match.group(1).strip()
-                                if name.isalpha() and len(name) > 1:
-                                    convo_lead["found_data"]["name"] = name.capitalize()
-                                    break
+            # Use OpenAI to extract lead information
+            if user_messages:
+                openai_lead_data = extract_leads_with_openai(convo["messages"])
+                
+                # Update conversation lead with OpenAI extracted data
+                convo_lead["found_data"]["name"] = openai_lead_data.get("name")
+                convo_lead["found_data"]["email"] = openai_lead_data.get("email")
+                convo_lead["found_data"]["phone"] = openai_lead_data.get("phone")
+                
+                has_valid_email = bool(convo_lead["found_data"]["email"])
+                has_valid_phone = bool(convo_lead["found_data"]["phone"])
 
             # More lenient lead qualification - consider ANY contact info as a lead
             if has_valid_email or has_valid_phone or convo_lead["found_data"]["name"]:

@@ -7,6 +7,9 @@ class Config:
     SUPABASE_URL: str = os.getenv("SUPABASE_URL", "")
     SUPABASE_KEY: str = os.getenv("SUPABASE_KEY", "")
     
+    # OpenAI Configuration
+    OPENAI_API_KEY: str = os.getenv("OPENAI_API_KEY", "")
+    
     # Server Configuration
     HOST: str = os.getenv("HOST", "0.0.0.0")
     PORT: int = int(os.getenv("PORT", "5000"))
@@ -21,3 +24,5 @@ class Config:
             raise ValueError("SUPABASE_URL environment variable is required")
         if not cls.SUPABASE_KEY:
             raise ValueError("SUPABASE_KEY environment variable is required")
+        if not cls.OPENAI_API_KEY:
+            raise ValueError("OPENAI_API_KEY environment variable is required")
