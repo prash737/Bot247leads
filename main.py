@@ -113,61 +113,100 @@ def extract_leads_with_openai(conversation_messages):
     try:
         # Prepare conversation text for OpenAI
         conversation_text = ""
+        user_messages_only = []
+        
         for message in conversation_messages:
             role = message.get("role", "unknown")
             content = message.get("content", "").strip()
             if content:
                 conversation_text += f"{role}: {content}\n"
+                if role == "user":
+                    user_messages_only.append(content)
         
         if not conversation_text.strip():
             return {"name": None, "email": None, "phone": None}
         
-        # OpenAI prompt for lead extraction
+        # Enhanced OpenAI prompt for better lead extraction
         prompt = f"""
-Analyze the following conversation and extract any lead information (name, email, phone number).
-Return ONLY a valid JSON object with the fields: name, email, phone.
-If any field is not found, set it to null.
-Be very careful to extract complete and valid contact information.
+You are an expert lead extraction assistant. Analyze this conversation and extract contact information.
 
-Conversation:
+RULES:
+1. Extract ONLY genuine contact information that the user provides about themselves
+2. Ignore any example data, test data, or placeholder information
+3. Names should be real personal names (not company names or generic terms)
+4. Emails must have valid format with @ symbol and domain
+5. Phone numbers should be at least 7 digits when cleaned
+
+CONVERSATION:
 {conversation_text}
 
-JSON Response:
+Return ONLY valid JSON with these exact fields:
+{{"name": null, "email": null, "phone": null}}
+
+Replace null with actual values if found, keep null if not found.
 """
         
         response = openai_client.chat.completions.create(
             model="gpt-3.5-turbo",
             messages=[
-                {"role": "system", "content": "You are a lead extraction assistant. Extract contact information from conversations and return only valid JSON."},
+                {"role": "system", "content": "You are a precise lead extraction assistant. Extract only genuine contact information and return valid JSON."},
                 {"role": "user", "content": prompt}
             ],
-            max_tokens=200,
-            temperature=0.1
+            max_tokens=150,
+            temperature=0.0
         )
         
-        # Parse OpenAI response
+        # Parse OpenAI response with enhanced validation
         response_text = response.choices[0].message.content.strip()
         
-        # Try to extract JSON from response
         try:
-            # Clean up response if it has extra text
+            # Clean up response to extract JSON
             json_start = response_text.find('{')
             json_end = response_text.rfind('}') + 1
+            
             if json_start != -1 and json_end != -1:
                 json_text = response_text[json_start:json_end]
                 lead_data = json.loads(json_text)
                 
-                # Validate and clean the extracted data
+                # Enhanced validation and cleaning
+                name = lead_data.get("name")
+                email = lead_data.get("email") 
+                phone = lead_data.get("phone")
+                
+                # Validate name (should be actual names, not generic terms)
+                valid_name = None
+                if name and isinstance(name, str):
+                    name = name.strip()
+                    if (name.lower() not in ['null', 'none', '', 'user', 'customer', 'client', 'test', 'example'] and
+                        len(name) > 1 and not name.isdigit()):
+                        valid_name = name
+                
+                # Validate email
+                valid_email = None
+                if email and isinstance(email, str):
+                    email = email.strip().lower()
+                    if ('@' in email and '.' in email.split('@')[1] and 
+                        email not in ['test@test.com', 'example@example.com', 'user@example.com']):
+                        valid_email = email
+                
+                # Validate phone
+                valid_phone = None
+                if phone and isinstance(phone, str):
+                    # Clean phone number
+                    cleaned_phone = re.sub(r'[^\d+]', '', phone.strip())
+                    if len(cleaned_phone) >= 7 and cleaned_phone not in ['1234567890', '0000000000']:
+                        valid_phone = phone.strip()
+                
                 return {
-                    "name": lead_data.get("name") if lead_data.get("name") and lead_data.get("name").lower() not in ['null', 'none', ''] else None,
-                    "email": lead_data.get("email") if lead_data.get("email") and '@' in str(lead_data.get("email", '')) else None,
-                    "phone": lead_data.get("phone") if lead_data.get("phone") and len(str(lead_data.get("phone", '')).replace('+', '').replace('-', '').replace(' ', '').replace('(', '').replace(')', '')) >= 7 else None
+                    "name": valid_name,
+                    "email": valid_email,
+                    "phone": valid_phone
                 }
             else:
                 return {"name": None, "email": None, "phone": None}
                 
-        except json.JSONDecodeError:
-            print(f"Failed to parse OpenAI JSON response: {response_text}")
+        except json.JSONDecodeError as je:
+            print(f"JSON parse error for OpenAI response: {response_text}. Error: {je}")
             return {"name": None, "email": None, "phone": None}
             
     except Exception as e:
@@ -257,61 +296,94 @@ def extract_leads(conversations):
 
         print(f"  Found {len(chatbot_leads)} leads for {chatbot_id}")
 
+        # Enhanced lead storage with better accuracy
         try:
             for lead in chatbot_leads:
-                # Get session_id from the conversation that this lead belongs to
+                # Get session_id and other metadata from the conversation
                 lead_conversation_id = lead.get("conversation_id")
                 session_id = None
+                conversation_date = None
 
                 # Find the conversation this lead belongs to
                 for c in chatbot_convos:
                     if c.get("id") == lead_conversation_id:
                         session_id = c.get("session_id")
+                        conversation_date = c.get("date_of_convo") or c.get("created_at")
                         break
+
+                # Prepare lead data with proper validation
+                name = lead["found_data"]["name"]
+                email = lead["found_data"]["email"] 
+                phone = lead["found_data"]["phone"]
+
+                # Only store leads that have at least email or phone
+                if not email and not phone:
+                    print(f"  ⚠ Skipping lead with no contact info for conversation {lead_conversation_id}")
+                    continue
 
                 lead_data = {
                     "chatbot_id": chatbot_id,
-                    "name": lead["found_data"]["name"] or "000",
-                    "email": lead["found_data"]["email"] or "000",
-                    "phone": lead["found_data"]["phone"] or "000",
-                    "session_id":
-                    session_id  # This will be NULL if session_id is None
+                    "name": name or "000",
+                    "email": email or "000", 
+                    "phone": phone or "000",
+                    "session_id": session_id,
+                    "conversation_date": conversation_date,
+                    "created_at": datetime.now().isoformat()
                 }
 
-                if lead_data["email"] != "000" or lead_data["phone"] != "000":
-                    # Check for existing leads more comprehensively
-                    is_duplicate = False
-                    
-                    # Check by email first
-                    if lead_data["email"] != "000":
-                        existing_email = supabase.table('collected_leads').select('chatbot_id, email').eq('email', lead_data["email"]).execute()
-                        if existing_email.data:
-                            is_duplicate = True
-                            print(f"⚠ Duplicate email found: {lead_data['email']} (already exists for chatbot: {existing_email.data[0].get('chatbot_id')})")
-                    
-                    # Check by phone if not duplicate by email
-                    if not is_duplicate and lead_data["phone"] != "000":
-                        existing_phone = supabase.table('collected_leads').select('chatbot_id, phone').eq('phone', lead_data["phone"]).execute()
-                        if existing_phone.data:
-                            is_duplicate = True
-                            print(f"⚠ Duplicate phone found: {lead_data['phone']} (already exists for chatbot: {existing_phone.data[0].get('chatbot_id')})")
-                    
-                    # Insert only if not duplicate
-                    if not is_duplicate:
+                # Enhanced duplicate checking with better logic
+                is_duplicate = False
+                duplicate_reason = ""
+                
+                # Check for duplicates within the same chatbot first
+                if email and email != "000":
+                    existing_email = supabase.table('collected_leads').select('id, chatbot_id, email, phone').eq('chatbot_id', chatbot_id).eq('email', email).execute()
+                    if existing_email.data:
+                        is_duplicate = True
+                        duplicate_reason = f"email {email} already exists for same chatbot {chatbot_id}"
+                
+                # Check for phone duplicates within same chatbot
+                if not is_duplicate and phone and phone != "000":
+                    existing_phone = supabase.table('collected_leads').select('id, chatbot_id, email, phone').eq('chatbot_id', chatbot_id).eq('phone', phone).execute()
+                    if existing_phone.data:
+                        is_duplicate = True
+                        duplicate_reason = f"phone {phone} already exists for same chatbot {chatbot_id}"
+                
+                # Cross-chatbot duplicate check (optional - you might want different contacts for different chatbots)
+                if not is_duplicate and email and email != "000":
+                    cross_chatbot_email = supabase.table('collected_leads').select('id, chatbot_id').eq('email', email).execute()
+                    if cross_chatbot_email.data:
+                        existing_chatbot = cross_chatbot_email.data[0].get('chatbot_id')
+                        print(f"  ℹ Email {email} exists for different chatbot: {existing_chatbot}")
+                        # Not marking as duplicate for cross-chatbot - allowing same contact for different bots
+                
+                # Insert only if not duplicate
+                if not is_duplicate:
+                    try:
                         insert_result = supabase.table('collected_leads').insert(lead_data).execute()
-                        print(f"✓ Inserted lead for chatbot: {chatbot_id}, name: '{lead_data['name']}', email: '{lead_data['email']}', phone: '{lead_data['phone']}', session_id: {lead_data['session_id']}")
-                        
-                        # Extra logging for specific chatbots
-                        if chatbot_id == 'kalyani':
-                            print(f"  🎯 KALYANI lead details - ID: {insert_result.data[0].get('id') if insert_result.data else 'unknown'}")
-                        elif 'sibm' in chatbot_id.lower():
-                            print(f"  🔍 SIBM lead details - ID: {insert_result.data[0].get('id') if insert_result.data else 'unknown'}")
-                    else:
-                        print(f"⚠ Skipped duplicate lead for chatbot: {chatbot_id}")
+                        if insert_result.data:
+                            inserted_id = insert_result.data[0].get('id', 'unknown')
+                            print(f"✓ Successfully stored lead (ID: {inserted_id}) for chatbot: {chatbot_id}")
+                            print(f"  Name: '{name}', Email: '{email}', Phone: '{phone}', Session: {session_id}")
+                            
+                            # Special logging for monitored chatbots
+                            if chatbot_id == 'kalyani':
+                                print(f"  🎯 KALYANI lead stored - Database ID: {inserted_id}")
+                            elif 'sibm' in chatbot_id.lower():
+                                print(f"  🔍 SIBM lead stored - Database ID: {inserted_id}")
+                        else:
+                            print(f"  ⚠ Insert succeeded but no data returned for {chatbot_id}")
+                            
+                    except Exception as insert_error:
+                        print(f"  ✗ Database insert failed for chatbot {chatbot_id}: {insert_error}")
+                        print(f"    Lead data: {lead_data}")
                 else:
-                    print(f"  ⚠ No valid email or phone found for conversation {lead_conversation_id}")
+                    print(f"  ⚠ Skipped duplicate lead for chatbot {chatbot_id}: {duplicate_reason}")
+                    
         except Exception as e:
-            print(f"Error inserting leads for chatbot {chatbot_id}: {e}")
+            print(f"Error in lead storage process for chatbot {chatbot_id}: {e}")
+            import traceback
+            traceback.print_exc()
 
     return leads
 
@@ -386,11 +458,31 @@ def process_chatbot_data():
                 failed_chatbots.append(chatbot_id)
                 print(f"✗ Error processing chatbot {chatbot_id}: {e}")
         
+        # Validate stored leads count
+        try:
+            stored_leads_count = supabase.table('collected_leads').select('id', count='exact').execute()
+            actual_stored_count = stored_leads_count.count if stored_leads_count.count is not None else 0
+        except Exception as e:
+            print(f"Error validating stored leads count: {e}")
+            actual_stored_count = "unknown"
+
         print(f"\n=== FINAL SUMMARY ===")
         print(f"Successfully processed: {len(successfully_processed)} chatbots: {successfully_processed}")
         print(f"Failed: {len(failed_chatbots)} chatbots: {failed_chatbots}")
         print(f"Total conversations processed: {total_conversations_processed}")
         print(f"Total leads extracted: {total_leads}")
+        print(f"Total leads stored in database: {actual_stored_count}")
+        
+        # Validate lead storage by chatbot
+        if successfully_processed:
+            print(f"\n=== LEAD STORAGE VALIDATION ===")
+            for chatbot_id in successfully_processed:
+                try:
+                    chatbot_leads_count = supabase.table('collected_leads').select('id', count='exact').eq('chatbot_id', chatbot_id).execute()
+                    count = chatbot_leads_count.count if chatbot_leads_count.count is not None else 0
+                    print(f"  {chatbot_id}: {count} leads stored")
+                except Exception as e:
+                    print(f"  {chatbot_id}: Error validating - {e}")
 
         # Update job_status in insights_schedule table
         status = {
