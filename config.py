@@ -7,27 +7,22 @@ class Config:
     SUPABASE_URL: str = os.getenv("SUPABASE_URL", "")
     SUPABASE_KEY: str = os.getenv("SUPABASE_KEY", "")
     
-    # OpenAI Configuration
-    OPENAI_API_KEY: str = os.getenv("OPENAI_API_KEY", "")
+    # AI Configuration
+    OPENAI_API_KEY: Optional[str] = os.getenv("OPENAI_API_KEY")
+    GEMINI_API_KEY: Optional[str] = os.getenv("GEMINI_API_KEY")
     
-    # Gemini Configuration
-    GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "")
-    
-    # Server Configuration
+    # Flask Configuration
+    ENVIRONMENT: str = os.getenv("FLASK_ENV", "production")
     HOST: str = os.getenv("HOST", "0.0.0.0")
     PORT: int = int(os.getenv("PORT", "5000"))
     
-    # Environment
-    ENVIRONMENT: str = os.getenv("ENVIRONMENT", "development")
-    
     @classmethod
     def validate(cls):
-        """Validate required environment variables"""
+        """Validate required configuration"""
         if not cls.SUPABASE_URL:
             raise ValueError("SUPABASE_URL environment variable is required")
+        
         if not cls.SUPABASE_KEY:
             raise ValueError("SUPABASE_KEY environment variable is required")
         
-        # At least one AI service should be available, but not required
-        if not cls.OPENAI_API_KEY and not cls.GEMINI_API_KEY:
-            print("Warning: No AI API keys found. Will use fallback pattern matching only.")
+        print("✓ Configuration validated successfully")
