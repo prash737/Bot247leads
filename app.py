@@ -5,7 +5,7 @@ from supabase import create_client, Client
 import os
 from datetime import datetime
 import logging
-from main import process_chatbot_data, get_distinct_chatbot_ids, fetch_all_conversations, extract_leads
+from main import process_chatbot_data, get_distinct_chatbot_ids, fetch_all_conversations, extract_leads, get_supabase_client
 from typing import Optional
 import uvicorn
 from config import Config
@@ -37,8 +37,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Initialize Supabase client
-supabase: Client = create_client(Config.SUPABASE_URL, Config.SUPABASE_KEY)
+# Use cached Supabase client
 
 @app.get("/")
 async def health_check():
@@ -55,6 +54,7 @@ async def detailed_health():
     """Detailed health check with dependencies"""
     try:
         # Test Supabase connection
+        supabase = get_supabase_client()
         supabase.table('collected_leads').select('id').limit(1).execute()
         
         return {

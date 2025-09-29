@@ -2,46 +2,52 @@
 import os
 import time
 from datetime import datetime
-from collections import Counter
 import re
 import json
 from config import Config
 
-# Lazy import heavy libraries only when needed
-def get_ai_clients():
-    """Lazy load AI clients to reduce startup time and memory usage"""
-    openai_client = None
-    gemini_model = None
-    
-    try:
-        if Config.OPENAI_API_KEY:
-            from openai import OpenAI
-            openai_client = OpenAI(api_key=Config.OPENAI_API_KEY)
-            print("✓ OpenAI client initialized")
-    except Exception as e:
-        print(f"⚠ OpenAI initialization failed: {e}")
+# Global variables for caching clients
+_openai_client = None
+_gemini_model = None
+_supabase_client = None
 
-    try:
-        if Config.GEMINI_API_KEY:
+def get_ai_clients():
+    """Lazy load and cache AI clients to reduce startup time and memory usage"""
+    global _openai_client, _gemini_model
+    
+    if _openai_client is None and Config.OPENAI_API_KEY:
+        try:
+            from openai import OpenAI
+            _openai_client = OpenAI(api_key=Config.OPENAI_API_KEY)
+            print("✓ OpenAI client initialized")
+        except Exception as e:
+            print(f"⚠ OpenAI initialization failed: {e}")
+
+    if _gemini_model is None and Config.GEMINI_API_KEY:
+        try:
             import google.generativeai as genai
             genai.configure(api_key=Config.GEMINI_API_KEY)
-            gemini_model = genai.GenerativeModel('gemini-pro')
+            _gemini_model = genai.GenerativeModel('gemini-pro')
             print("✓ Gemini client initialized")
-    except Exception as e:
-        print(f"⚠ Gemini initialization failed: {e}")
+        except Exception as e:
+            print(f"⚠ Gemini initialization failed: {e}")
     
-    return openai_client, gemini_model
+    return _openai_client, _gemini_model
 
-# Initialize Supabase client
-from supabase import create_client, Client
+def get_supabase_client():
+    """Lazy load and cache Supabase client"""
+    global _supabase_client
+    if _supabase_client is None:
+        from supabase import create_client, Client
+        _supabase_client = create_client(Config.SUPABASE_URL, Config.SUPABASE_KEY)
+    return _supabase_client
 
 # Validate configuration
 Config.validate()
 
-supabase: Client = create_client(Config.SUPABASE_URL, Config.SUPABASE_KEY)
-
-def fetch_all_conversations(chatbot_id, batch_size=500):
+def fetch_all_conversations(chatbot_id, batch_size=200):
     """Fetch conversations with optimized batch size for memory management"""
+    supabase = get_supabase_client()
     try:
         count_query = supabase.table('testing_zaps2').select(
             '*', count='exact').eq('chatbot_id', chatbot_id)
@@ -80,6 +86,7 @@ def fetch_all_conversations(chatbot_id, batch_size=500):
         return []
 
 def get_distinct_chatbot_ids():
+    supabase = get_supabase_client()
     try:
         all_ids = set()
         offset = 0
@@ -495,21 +502,26 @@ def extract_leads(conversations):
                     "created_at": datetime.now().isoformat()
                 }
 
-                # Check for duplicates
+                # Check for duplicates with error handling
                 is_duplicate = False
                 duplicate_reason = ""
+                supabase = get_supabase_client()
                 
-                if email and email != "000":
-                    existing_email = supabase.table('collected_leads').select('id, chatbot_id, email, phone').eq('chatbot_id', chatbot_id).eq('email', email).execute()
-                    if existing_email.data:
-                        is_duplicate = True
-                        duplicate_reason = f"email {email} already exists for same chatbot {chatbot_id}"
-                
-                if not is_duplicate and phone and phone != "000":
-                    existing_phone = supabase.table('collected_leads').select('id, chatbot_id, email, phone').eq('chatbot_id', chatbot_id).eq('phone', phone).execute()
-                    if existing_phone.data:
-                        is_duplicate = True
-                        duplicate_reason = f"phone {phone} already exists for same chatbot {chatbot_id}"
+                try:
+                    if email and email != "000":
+                        existing_email = supabase.table('collected_leads').select('id, chatbot_id, email, phone').eq('chatbot_id', chatbot_id).eq('email', email).limit(1).execute()
+                        if existing_email.data:
+                            is_duplicate = True
+                            duplicate_reason = f"email {email} already exists for same chatbot {chatbot_id}"
+                    
+                    if not is_duplicate and phone and phone != "000":
+                        existing_phone = supabase.table('collected_leads').select('id, chatbot_id, email, phone').eq('chatbot_id', chatbot_id).eq('phone', phone).limit(1).execute()
+                        if existing_phone.data:
+                            is_duplicate = True
+                            duplicate_reason = f"phone {phone} already exists for same chatbot {chatbot_id}"
+                except Exception as e:
+                    print(f"  ⚠ Error checking duplicates: {e}")
+                    # Continue processing even if duplicate check fails
 
                 if not is_duplicate:
                     try:
@@ -602,6 +614,7 @@ def process_chatbot_data():
                 print(f"✗ Error processing chatbot {chatbot_id}: {e}")
         
         try:
+            supabase = get_supabase_client()
             stored_leads_count = supabase.table('collected_leads').select('id', count='exact').execute()
             actual_stored_count = stored_leads_count.count if stored_leads_count.count is not None else 0
         except Exception as e:
@@ -617,6 +630,7 @@ def process_chatbot_data():
         
         if successfully_processed:
             print(f"\n=== LEAD STORAGE VALIDATION ===")
+            supabase = get_supabase_client()
             for chatbot_id in successfully_processed:
                 try:
                     chatbot_leads_count = supabase.table('collected_leads').select('id', count='exact').eq('chatbot_id', chatbot_id).execute()
@@ -649,6 +663,7 @@ def process_chatbot_data():
         }
 
     try:
+        supabase = get_supabase_client()
         supabase.table('insights_schedule').upsert({
             'job_status': [status],
             'created_at': datetime.now().isoformat()
