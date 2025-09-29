@@ -38,6 +38,7 @@ app.add_middleware(
 )
 
 # Use cached Supabase client
+supabase = get_supabase_client()
 
 @app.get("/")
 async def health_check():
