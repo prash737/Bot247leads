@@ -264,9 +264,11 @@ async def test_lead_system():
         })
 
 if __name__ == '__main__':
+    import os
+    port = int(os.environ.get("PORT", Config.PORT))
     uvicorn.run(
         app, 
-        host=Config.HOST, 
-        port=Config.PORT,
+        host="0.0.0.0", 
+        port=port,
         reload=Config.ENVIRONMENT == "development"
     )
