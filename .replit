@@ -12,7 +12,7 @@ language = "python3"
 requiredFiles = [".replit", "replit.nix"]
 
 [deployment]
-run = ["sh", "-c", "uvicorn app:app --host 0.0.0.0 --port 5000"]
+run = ["sh", "-c", "gunicorn app:app --bind 0.0.0.0:5000 --workers 1 --timeout 300 --max-requests 100 --max-requests-jitter 10 --preload"]
 deploymentTarget = "scheduled"
 
 [workflows]
