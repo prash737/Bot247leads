@@ -3,7 +3,18 @@ modules = ["python-3.11"]
 
 [nix]
 channel = "stable-24_05"
-packages = ["cairo", "ffmpeg-full", "freetype", "ghostscript", "gobject-introspection", "gtk3", "pkg-config", "qhull", "tcl", "tk"]
+packages = [
+  "cairo",
+  "ffmpeg-full",
+  "freetype",
+  "ghostscript",
+  "gobject-introspection",
+  "gtk3",
+  "pkg-config",
+  "qhull",
+  "tcl",
+  "tk",
+]
 
 [unitTest]
 language = "python3"
@@ -12,7 +23,11 @@ language = "python3"
 requiredFiles = [".replit", "replit.nix"]
 
 [deployment]
-run = ["sh", "-c", "gunicorn app:app --bind 0.0.0.0:5000 --workers 1 --timeout 300 --max-requests 100 --max-requests-jitter 10 --preload"]
+run = [
+  "sh",
+  "-c",
+  "gunicorn app:app --bind 0.0.0.0:5000 --workers 1 --timeout 300 --max-requests 100 --max-requests-jitter 10 --preload",
+]
 deploymentTarget = "scheduled"
 
 [workflows]
@@ -37,7 +52,7 @@ task = "shell.exec"
 args = "uvicorn app:app --host 0.0.0.0 --port 5000 --reload"
 
 [[ports]]
-localPort = 5000
+localPort = 8080
 externalPort = 80
 
 [agent]
