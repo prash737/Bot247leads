@@ -18,15 +18,18 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# Validate configuration
-Config.validate()
-
 app = FastAPI(
     title="Lead Collection Backend API", 
     version="1.0.0",
     docs_url="/docs" if Config.ENVIRONMENT == "development" else None,
     redoc_url="/redoc" if Config.ENVIRONMENT == "development" else None
 )
+
+@app.on_event("startup")
+async def startup_event():
+    """Validate configuration on startup"""
+    Config.validate()
+    logger.info("Application started successfully")
 
 # Add CORS middleware
 app.add_middleware(

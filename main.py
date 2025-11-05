@@ -38,12 +38,11 @@ def get_supabase_client():
     """Lazy load and cache Supabase client"""
     global _supabase_client
     if _supabase_client is None:
+        # Validate config when actually needed
+        Config.validate()
         from supabase import create_client, Client
         _supabase_client = create_client(Config.SUPABASE_URL, Config.SUPABASE_KEY)
     return _supabase_client
-
-# Validate configuration
-Config.validate()
 
 def fetch_all_conversations(chatbot_id, batch_size=200):
     """Fetch conversations with optimized batch size for memory management"""
